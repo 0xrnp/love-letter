@@ -1,0 +1,329 @@
+<!doctype html>
+<html lang="en">
+<!-- The handwriting is the Hershey Fonts, originally created by Dr. A. V. Hershey while working at
+     the U. S. National Bureau of Standards. The format of the font data was originally created by
+     James Hurt, Cognition, Inc., 900 Technology Park Drive, Billerica, MA 01821. -->
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>A love letter, written in Blood</title>
+<meta name="description" content="Type a name. Watch it get written in blood. Then poke it.">
+<meta name="theme-color" content="#0a0a0a">
+<meta property="og:type" content="website">
+<meta property="og:title" content="A love letter, written in Blood">
+<meta property="og:description" content="Type a name. Watch it get written in blood. Then poke it.">
+<meta property="og:url" content="https://0xrnp.github.io/love-letter/">
+<meta property="og:image" content="https://0xrnp.github.io/love-letter/card.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="A love letter in dripping red handwriting beside a glossy heart">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpath fill='%23dc1f3a' d='M16 29C5 20 2 15 2 10a7 7 0 0 1 14-2 7 7 0 0 1 14 2c0 5-3 10-14 19z'/%3E%3C/svg%3E">
+<style>
+  :root { color-scheme: dark; --ground: #0a0a0a; --blood: #dc1f3a; --bright: #ff5e78; --cream: #fff3ec; --quiet: #a2a2a2; --rule: #3a3a3a }
+  * { box-sizing: border-box; margin: 0 }
+  html, body { height: 100%; overflow: hidden; background: var(--ground); color: var(--cream) }
+  body { font: 14px/1.4 ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, monospace; display: flex; flex-direction: column }
+  canvas { flex: 1; min-height: 0; width: 100%; display: block; touch-action: none; cursor: crosshair; user-select: none; -webkit-user-select: none }
+  form { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 22px; padding: 10px max(24px, env(safe-area-inset-right)) max(14px, env(safe-area-inset-bottom)) max(24px, env(safe-area-inset-left)) }
+  label { display: flex; align-items: center; gap: 10px; color: var(--quiet) }
+  input { font: inherit; font-size: 16px; color: var(--cream); caret-color: var(--blood); background: none; border: 0; border-bottom: 2px solid var(--blood); border-radius: 0; padding: 8px 2px; width: 15ch }
+  input::placeholder { color: #808080 }
+  button, a { font: inherit; color: var(--bright); background: none; border: 0; padding: 12px 0; cursor: pointer; text-decoration: none }
+  button:hover, a:hover { color: var(--cream) }
+  :focus-visible { outline: 2px solid var(--cream); outline-offset: 3px }
+  input:focus-visible { outline: 0; border-color: var(--cream) }
+  button:disabled { color: #6b6b6b; cursor: default }
+  #seal { position: absolute; left: 0; right: 0; top: 14vh; padding: 12px 24px; text-align: center; color: var(--quiet); font-size: 16px; line-height: 1.7 }
+  #seal b { display: block; font-size: clamp(22px, 3.4vw, 38px); line-height: 1.3; font-weight: 500; color: var(--cream); overflow-wrap: anywhere }
+  #seal.wide { left: 5vw; right: auto; top: 44vh; translate: 0 -50%; width: 50vw; text-align: left }
+  #seal[hidden] { display: none }
+  #hint { color: var(--quiet); margin-left: auto }
+  #hint::before { content: "▸ "; color: var(--blood) }
+  @media (max-width: 860px) { #hint { order: -1; width: 100%; margin: 0 } form { gap: 0 18px } }
+  @media (max-width: 480px) { form { padding-left: 16px; padding-right: 16px; gap: 0 14px } label { width: 100% } input { flex: 1 } body { font-size: 13px } }
+</style>
+</head>
+<body>
+<canvas id="sheet" role="img" aria-label="A love letter written in blood"></canvas>
+<button type="button" id="seal" hidden><b>a letter for <span id="who">you</span></b>tap the heart to open it</button>
+<form id="desk" autocomplete="off">
+  <label>Dear <input id="name" maxlength="24" placeholder="their name" spellcheck="false" autocapitalize="words" enterkeyhint="done"></label>
+  <button type="button" id="copy">copy link</button>
+  <button type="button" id="save">save picture</button>
+  <button type="button" id="sound">sound on</button>
+  <button type="button" id="again">write again</button>
+  <a href="https://blood-lang.org" target="_blank" rel="noopener">made in Blood</a>
+  <p id="hint" role="status">click to splash it, hold to pull it.</p>
+</form>
+<script type="module">
+// The letter, its liquid and every pixel of it come from letter.wasm, which is written in Blood.
+// A browser can only start such a module from a script, so this one hands it the pointer and the
+// clock, and puts its pixels on the canvas.
+const $ = id => document.getElementById(id)
+const canvas = $("sheet"), field = $("name"), hint = $("hint")
+const paper = canvas.getContext("2d", { alpha: false })
+const HINT = hint.textContent, YOURS = "your turn. type a name and send it."
+const still = matchMedia("(prefers-reduced-motion: reduce)").matches
+// Seconds into the writing: when the heart is whole, and long after the end.
+const WHOLE = 2.9, DONE = 1000
+
+let blood, desk = 0n, text, box, cues, pixels = 0, room = 0
+let budget = 1_500_000
+let hand = { x: -1, y: -1, down: false }
+let last = 0, slow = 0, told = 0
+let sealed = !still, usual = HINT
+
+function say(message) {
+  hint.textContent = message
+  clearTimeout(told)
+  told = setTimeout(() => { hint.textContent = usual }, 3500)
+}
+
+/** Shows or hides the note on a sealed letter. */
+function seal(on) {
+  sealed = on
+  $("seal").hidden = !on
+  $("save").disabled = on
+  $("who").textContent = plain(field.value) || "you"
+}
+
+function unseal() {
+  if (!sealed || !desk) return
+  blood.letter_unseal(desk)
+  seal(false)
+}
+
+// ---- Sound. Blood renders every clip; the page only plays them, louder or softer as Blood says.
+const RATE = 44100, LUB = 0, DUB = 1, SPLASH = 2, DRIP = 5, PEN = 8, WET = 9, CLIPS = 10
+let clips = [], audio, master, loops
+let quiet = false
+try { quiet = localStorage.getItem("quiet") === "yes" } catch { /* private window */ }
+
+function render() {
+  for (let i = 0; i < CLIPS; i++) {
+    const length = blood.letter_clip_length(i, RATE)
+    const at = blood.blood_alloc(length * 4, 16) >>> 0
+    blood.letter_clip(i, RATE, at, length)
+    clips.push(new Float32Array(blood.memory.buffer, at, length).slice())
+    blood.blood_free(at, length * 4)
+  }
+}
+
+/** Browsers stay silent until someone touches the page, so every touch tries this. */
+function wake() {
+  if (quiet || !clips.length || document.hidden) return
+  if (!audio) {
+    try { audio = new AudioContext({ latencyHint: "interactive" }) } catch { return }
+    clips = clips.map(samples => {
+      const buffer = audio.createBuffer(1, samples.length, RATE)
+      buffer.copyToChannel(samples, 0)
+      return buffer
+    })
+    master = audio.createDynamicsCompressor()
+    master.connect(audio.destination)
+    loops = [PEN, WET].map(i => play(i, 0, true))
+  }
+  if (audio.state !== "running") audio.resume().catch(() => {})
+}
+
+function play(i, loud, loop = false) {
+  const source = audio.createBufferSource(), gain = audio.createGain()
+  source.buffer = clips[i]
+  source.loop = loop
+  if (!loop) source.playbackRate.value = 0.93 + Math.random() * 0.14
+  gain.gain.value = loud
+  source.connect(gain).connect(master)
+  source.start()
+  return gain.gain
+}
+
+function hear() {
+  blood.letter_cues(desk, cues, 7)
+  const [lub, dub, splash, drip, pen, wet, written] = new Float32Array(blood.memory.buffer, cues, 7)
+  if (written && usual !== YOURS && !still) {
+    usual = YOURS
+    if (document.activeElement !== field) hint.textContent = usual
+  }
+  if (quiet || audio?.state !== "running") return
+  const any = Math.floor(Math.random() * 3)
+  if (lub > 0) play(LUB, lub)
+  if (dub > 0) play(DUB, dub)
+  if (splash > 0.02) play(SPLASH + any, splash)
+  if (drip > 0) play(DRIP + any, drip)
+  loops[0].setTargetAtTime(pen, audio.currentTime, 0.02)
+  loops[1].setTargetAtTime(wet, audio.currentTime, 0.05)
+}
+
+function label() { $("sound").textContent = quiet ? "sound off" : "sound on" }
+label()
+for (const kind of ["pointerdown", "pointerup", "keydown", "click"]) addEventListener(kind, wake, true)
+$("sound").addEventListener("click", () => {
+  quiet = !quiet
+  try { localStorage.setItem("quiet", quiet ? "yes" : "no") } catch { /* private window */ }
+  label()
+  if (quiet) audio?.suspend()
+  else wake()
+})
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) audio?.suspend()
+  else if (audio) wake()
+})
+
+/** The name as the pen can write it: accents fall away, and nobody becomes "you". */
+function plain(name) {
+  return name.normalize("NFKD").replace(/\p{M}/gu, "").replace(/[‘’]/g, "'").trim().slice(0, 24)
+}
+
+function put(string) {
+  const bytes = new TextEncoder().encode(string)
+  new Uint8Array(blood.memory.buffer, text, 1024).set(bytes)
+  return bytes.length
+}
+
+/** Lays the letter out for the current window, `now` seconds into the writing. */
+function open(now) {
+  const { width, height } = canvas.getBoundingClientRect()
+  const zoom = Math.min(devicePixelRatio || 1, 2, Math.sqrt(budget / Math.max(width * height, 1)))
+  const w = Math.max(64, Math.round(width * zoom)), h = Math.max(64, Math.round(height * zoom))
+  const name = plain(field.value) || "you"
+  const next = blood.letter_open(text, put(name), w, h, now, still, sealed)
+  if (!next) {
+    say("I can only write the letters A to Z.")
+    return
+  }
+  if (desk) blood.letter_close(desk)
+  desk = next
+  if (w * h * 4 !== room) {
+    if (pixels) blood.blood_free(pixels, room)
+    room = w * h * 4
+    pixels = blood.blood_alloc(room, 16) >>> 0
+    new Uint8Array(blood.memory.buffer, pixels, room).fill(0)
+  }
+  $("seal").className = w > h * 1.05 ? "wide" : ""
+  canvas.width = w
+  canvas.height = h
+  const length = blood.letter_spoken(text, put(name), text + 128, 896)
+  canvas.setAttribute("aria-label", "A love letter written in blood. " + new TextDecoder().decode(new Uint8Array(blood.memory.buffer, text + 128, length)))
+  show()
+}
+
+function show() {
+  if (!blood.letter_pixels(desk, pixels, room, box, 4)) return
+  const sheet = new ImageData(new Uint8ClampedArray(blood.memory.buffer, pixels, room), canvas.width, canvas.height)
+  const [left, top, right, bottom] = new Uint32Array(blood.memory.buffer, box, 4)
+  paper.putImageData(sheet, 0, 0, left, top, right - left, bottom - top)
+}
+
+function tick(time) {
+  requestAnimationFrame(tick)
+  if (time - last < 14) return
+  const dt = Math.min((time - last) / 1000, 0.034)
+  last = time
+  const began = performance.now()
+  const zoom = canvas.width / canvas.clientWidth
+  const away = hand.x < 0
+  if (blood.letter_frame(desk, away ? -1 : hand.x * zoom, away ? -1 : hand.y * zoom, hand.down, dt)) show()
+  hear()
+  // A machine that cannot keep up gets a smaller sheet.
+  slow = performance.now() - began > 22 ? slow + 1 : Math.max(slow - 1, 0)
+  if (slow > 60 && budget > 500_000) {
+    slow = 0
+    budget *= 0.65
+    open(blood.letter_now(desk))
+  }
+}
+
+function feel(event) {
+  const edge = canvas.getBoundingClientRect()
+  hand.x = Math.max(event.clientX - edge.left, 0)
+  hand.y = Math.max(event.clientY - edge.top, 0)
+}
+canvas.addEventListener("pointermove", feel)
+canvas.addEventListener("pointerdown", event => {
+  canvas.setPointerCapture(event.pointerId)
+  field.blur()
+  feel(event)
+  hand.down = true
+  unseal()
+})
+const lift = event => {
+  hand.down = false
+  if (event.pointerType !== "mouse" || event.type === "pointerleave") hand.x = -1
+}
+for (const kind of ["pointerup", "pointercancel", "pointerleave"]) canvas.addEventListener(kind, lift)
+addEventListener("blur", () => { hand.down = false })
+
+const link = () => {
+  const name = plain(field.value)
+  return location.origin + location.pathname + (name ? "#" + encodeURIComponent(name) : "")
+}
+const again = () => {
+  seal(false)
+  open(still ? DONE : WHOLE)
+}
+$("seal").addEventListener("click", unseal)
+let typing = 0
+field.addEventListener("input", () => {
+  clearTimeout(typing)
+  typing = setTimeout(() => {
+    history.replaceState(null, "", link())
+    again()
+  }, 450)
+})
+$("desk").addEventListener("submit", event => { event.preventDefault(); field.blur() })
+$("again").addEventListener("click", again)
+addEventListener("keydown", event => {
+  if (event.key === " " && event.target === document.body) { event.preventDefault(); sealed ? unseal() : again() }
+})
+$("copy").addEventListener("click", async () => {
+  try {
+    await navigator.clipboard.writeText(link())
+    say("link copied. go and be brave.")
+  } catch {
+    say(link())
+  }
+})
+$("save").addEventListener("click", () => canvas.toBlob(async blob => {
+  const file = new File([blob], "written-in-blood.png", { type: "image/png" })
+  if (matchMedia("(pointer: coarse)").matches && navigator.canShare?.({ files: [file] })) {
+    try { await navigator.share({ files: [file] }) } catch { /* closed without sharing */ }
+    return
+  }
+  const a = document.createElement("a")
+  a.href = URL.createObjectURL(blob)
+  a.download = file.name
+  a.click()
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000)
+}))
+
+function named() {
+  try { field.value = plain(decodeURIComponent(location.hash.slice(1))) } catch { field.value = "" }
+}
+addEventListener("hashchange", () => { named(); again() })
+let resizing = 0
+new ResizeObserver(() => {
+  clearTimeout(resizing)
+  resizing = setTimeout(() => { if (blood && desk) open(blood.letter_now(desk)) }, 120)
+}).observe(canvas)
+
+try {
+  const { instance } = await WebAssembly.instantiate(await (await fetch("letter.wasm")).arrayBuffer(), {})
+  blood = instance.exports
+  blood.__wasm_call_ctors?.()
+  text = blood.blood_alloc(1024, 16) >>> 0
+  box = blood.blood_alloc(16, 16) >>> 0
+  cues = blood.blood_alloc(32, 16) >>> 0
+  named()
+  seal(!still)
+  open(still ? DONE : 0)
+  requestAnimationFrame(tick)
+  setTimeout(render, 60)
+} catch (error) {
+  console.error(error)
+  clearTimeout(told)
+  hint.textContent = "your browser could not start the letter."
+}
+</script>
+</body>
+</html>

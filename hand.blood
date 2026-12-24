@@ -1,0 +1,209 @@
+/// Handwriting: turns words into drops of blood laid along the path a pen takes.
+namespace love_letter.hand
+
+/// Where one drop belongs, how wide it is, and the second it lands there. The pen lays some, and
+/// the last one of each drip is its `tip`.
+@derive(Copy)
+pub struct Dab { pub x: f32, pub y: f32, pub r: f32, pub at: f32, pub beats: bool = false, pub pen: bool = false, pub tip: bool = false }
+
+@derive(Copy)
+pub struct Pt { pub x: f32, pub y: f32 }
+
+/// Every drop of the letter, and the clock while it is being planned.
+pub struct Script {
+    pub dabs: Vec<Dab>
+    pub clock: f32 = 0.0
+}
+
+/// How fast the pen travels, in pixels per second.
+const SPEED: f32 = 2200.0
+/// Hershey letters stand on y = 9.
+const BASELINE: f32 = 9.0
+/// Drops along a line sit this many radii apart.
+pub const SPACING: f32 = 0.95
+
+pub fn Script.new() -> Script { Script { dabs: [] } }
+
+/// A repeatable random number in 0..1, so the same name always gets the same letter.
+@overflow(wrap)
+pub fn chance(x: u32, y: u32, salt: u32) -> f32 {
+    let n: u32 = x * 374_761_393 + y * 668_265_263 + salt * 2_246_822_519
+    n = (n ^ (n >> 13)) * 1_274_126_177
+    n = n ^ (n >> 16)
+    (n & 0xffff).to_f32() / 65_535.0
+}
+
+/// True when every character of `text` has a glyph.
+pub fn can_write(text: str) -> bool {
+    std.bytes.of_str(text).view_of().all { b => b >= 32 && b <= 126 }
+}
+
+priv fn glyph(c: u8) -> str { love_letter.glyphs.STROKES[(c - 32).to_u64()].clone() }
+
+priv fn offset(g: str, i: u64) -> f32 { g.byte(i).to_f32() - 82.0 }
+
+/// How wide `text` runs at `scale` pixels per font unit.
+pub fn width(text: str, scale: f32) -> f32 {
+    let w: f32 = 0.0
+    for c in std.bytes.of_str(text) {
+        let g = glyph(c)
+        w += (offset(g, 1) - offset(g, 0)) * scale
+    }
+    w
+}
+
+priv fn spline(a: f32, b: f32, c: f32, d: f32, t: f32) -> f32 {
+    0.5 * (2.0 * b + (c - a) * t + (2.0 * a - 5.0 * b + 4.0 * c - d) * t * t + (3.0 * b - a - 3.0 * c + d) * t * t * t)
+}
+
+/// Runs the pen through `pts`: heavy on the way down, light on the way up, pooled where it lands.
+pub fn Script.stroke(mut s: Script, pts: Vec<Pt>, r: f32, seed: u32) {
+    let n = pts.len()
+    if n == 0 { return }
+    let total: f32 = 0.0
+    for i in 1..n { total += std.f32.hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y) }
+    let run: f32 = 0.0
+    let since: f32 = 1000.0
+    let press: f32 = 0.85
+    for i in 0..n {
+        let p0 = pts[if i == 0 { 0 } else { i - 1 }]
+        let p1 = pts[i]
+        let p2 = pts[if i + 1 < n { i + 1 } else { n - 1 }]
+        let p3 = pts[if i + 2 < n { i + 2 } else { n - 1 }]
+        let span = std.f32.hypot(p2.x - p1.x, p2.y - p1.y)
+        let steps = span.to_u64() + 1
+        let stride = span / steps.to_f32()
+        let down = if span > 0.0 { (p2.y - p1.y) / span } else { 0.0 }
+        for k in 0..steps {
+            let t = k.to_f32() / steps.to_f32()
+            let tremor = 0.85 + 0.3 * chance((run / 14.0).to_u32(), seed, 3)
+            press += ((0.82 + 0.38 * std.f32.max(down, -0.35)) * tremor - press) * 0.07
+            let landing = 1.0 + 0.3 * std.f32.exp(-run / 5.0)
+            let leaving = std.f32.clamp((total - run) / 7.0, 0.62, 1.0)
+            let wide = r * press * landing * leaving
+            if since >= wide * SPACING {
+                s.dabs.push(Dab {
+                    x: spline(p0.x, p1.x, p2.x, p3.x, t)
+                    y: spline(p0.y, p1.y, p2.y, p3.y, t)
+                    r: wide
+                    at: s.clock
+                    pen: true
+                })
+                since = 0.0
+            }
+            since += stride
+            run += stride
+            s.clock += stride / SPEED
+        }
+    }
+    s.clock += 0.025
+}
+
+/// Writes one line with its baseline at `y`; about one letter in six bleeds.
+/// Some never do: a full stop with a drip is a comma, and an l becomes an f.
+pub fn Script.line(mut s: Script, text: str, x: f32, y: f32, scale: f32, seed: u32) {
+    let pen = x
+    let r = scale * 1.6
+    let nth: u32 = 0
+    for c in std.bytes.of_str(text) {
+        let g = glyph(c)
+        nth += 1
+        let from = s.dabs.len()
+        let lift = (chance(nth, seed, 1) - 0.5) * scale
+        let pts: Vec<Pt> = []
+        let i: u64 = 2
+        while i + 1 < g.len() {
+            if g.byte(i) == ' ' {
+                s.stroke(pts, r, seed * 131 + nth)
+                pts.clear()
+            } else {
+                pts.push(Pt {
+                    x: pen + (offset(g, i) - offset(g, 0)) * scale
+                    y: y + (offset(g, i + 1) - BASELINE) * scale + lift
+                })
+            }
+            i += 2
+        }
+        s.stroke(pts, r, seed * 131 + nth)
+        let bleeds = c != '.' && c != ',' && c != '\'' && c != 'l'
+        if bleeds && s.dabs.len() > from && chance(nth, seed, 7) < 0.17 {
+            let luck = chance(nth, seed, 11)
+            let low = lowest(s.dabs, from)
+            s.drip(low.x, low.y, r * (0.6 + 0.25 * chance(nth, seed, 12)), r * (5.0 + 17.0 * luck * luck), low.at + 0.3)
+        }
+        pen += (offset(g, 1) - offset(g, 0)) * scale
+    }
+    s.clock += 0.2
+}
+
+priv fn lowest(dabs: Vec<Dab>, from: u64) -> Dab {
+    let low = dabs[from]
+    for i in from..dabs.len() { if dabs[i].y > low.y { low = dabs[i] } }
+    low
+}
+
+/// A thin run of blood from `(x, y)` that slows to a stop `length` pixels lower and swells there.
+pub fn Script.drip(mut s: Script, x: f32, y: f32, r: f32, length: f32, at: f32) {
+    let slow = 0.9 + length / 90.0
+    let down: f32 = 0.0
+    while down <= length {
+        let part = down / length
+        let wide = r * (0.72 + 0.68 * std.f32.smoothstep(0.7, 1.0, part))
+        let when = at - slow * std.f32.ln(1.0 - 0.97 * part)
+        s.dabs.push(Dab { x: x + 1.6 * std.f32.sin(down / 23.0 + x), y: y + down, r: wide, at: when })
+        down += wide * SPACING
+    }
+    let last = s.dabs.len() - 1
+    s.dabs[last].tip = true
+}
+
+/// Fills a heart `size` pixels from its middle to its side, then lets it bleed. It is whole
+/// after three seconds, while the letter is still being written.
+pub fn Script.heart(mut s: Script, cx: f32, cy: f32, size: f32) {
+    let r = std.f32.clamp(size * 0.045, 4.0, 11.0)
+    let gap = r * 1.05 / size
+    let from = s.dabs.len()
+    let half = (1.3 / gap).to_u64() + 1
+    for row in 0..half * 2 {
+        for col in 0..half * 2 {
+            let shift = if row % 2 == 0 { 0.0 } else { 0.5 }
+            let u = (col.to_f32() - half.to_f32() + shift) * gap
+            let v = (half.to_f32() - row.to_f32()) * gap * 0.87
+            // The rim is laid separately, so the outline is a curve and not a grid.
+            if !in_heart(u / (1.0 - gap * 1.4), v / (1.0 - gap * 1.4)) { continue }
+            // The smallest heart that reaches this drop decides when it arrives.
+            let (small, grown): (f32, f32) = (0.0, 1.0)
+            for _ in 0..8 {
+                let mid = (small + grown) * 0.5
+                if in_heart(u / mid, v / mid) { grown = mid } else { small = mid }
+            }
+            s.dabs.push(Dab { x: cx + u * size, y: cy - v * size, r, at: 0.3 + 2.5 * grown, beats: true })
+        }
+    }
+    let turn: f32 = 0.0
+    while turn < std.f32.TAU {
+        let (sin, cos) = std.f32.sin_cos(turn)
+        let (near, out): (f32, f32) = (0.0, 1.6)
+        for _ in 0..14 {
+            let mid = (near + out) * 0.5
+            if in_heart(cos * mid, sin * mid) { near = mid } else { out = mid }
+        }
+        let rim = near - gap * 0.75
+        s.dabs.push(Dab { x: cx + cos * rim * size, y: cy - sin * rim * size, r, at: 2.8, beats: true })
+        turn += gap * 0.8 / rim
+    }
+    let low = lowest(s.dabs, from)
+    s.drip(cx, low.y - r, r * 0.95, size * 0.62, 3.2)
+    s.drip(cx - size * 0.46, cy + size * 0.52, r * 0.62, size * 0.5, 4.0)
+    s.drip(cx + size * 0.55, cy + size * 0.42, r * 0.55, size * 0.36, 4.6)
+}
+
+/// Whether a point is inside a heart about 1.1 wide each way, with full lobes and a real notch.
+pub fn in_heart(u: f32, v: f32) -> bool {
+    let a = std.f32.abs(u)
+    // Two round lobes, and the straight sides that run from them down to the point.
+    let (dx, dy) = (a - 0.52, v - 0.36)
+    if dx * dx + dy * dy < 0.36 { return true }
+    let side = (0.944 - a) * 0.77 + (v + 0.064) * 0.638
+    v <= 0.40 && v > -1.2 && side > 0.0 && a < 0.96
+}

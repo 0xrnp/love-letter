@@ -1,0 +1,62 @@
+/// A letter on its sheet with a hand over it. The window and the browser both drive one of these.
+namespace love_letter
+
+pub struct Desk {
+    pub page: page.Page
+    pub pool: fluid.Pool
+    /// Seconds since the heart began to fill.
+    pub now: f32
+    /// The second the pen is done.
+    pub end: f32
+    /// While true, there is only the heart, and the letter waits to be opened.
+    pub sealed: bool = false
+    priv hand: fluid.Hand = fluid.Hand {}
+}
+
+/// Lays out the letter to `name` on a sheet `w` by `h` pixels, `now` seconds into the writing.
+pub fn Desk.open(name: str, w: u64, h: u64, now: f32) -> Desk {
+    let s = compose(name, w.to_f32(), h.to_f32())
+    let d = Desk { page: page.Page.new(w, h), pool: fluid.Pool.new(s, w, h), now, end: s.clock + 1.0 }
+    if now > 0.0 {
+        d.pool.step(fluid.Hand {}, now, 0.0001)
+        d.pool.inflate(160)
+        let _ = d.page.paint(d.pool, now)
+        d.pool.cues = fluid.Cues {}
+    }
+    d
+}
+
+/// Moves on by `dt` seconds with the pointer at `(x, y)` on the sheet, pressed or not. A pointer
+/// that is away has a negative `x`. Returns whether any pixel changed.
+pub fn Desk.frame(mut d: Desk, x: f32, y: f32, down: bool, dt: f32) -> bool {
+    let step = std.f32.clamp(dt, 0.001, 0.034)
+    let before = d.now
+    d.now += step
+    if d.sealed { d.now = std.f32.min(d.now, SEALED_AT) }
+    d.pool.cues = fluid.Cues {}
+    let was = d.hand
+    if x < 0.0 {
+        d.hand = fluid.Hand {}
+    } else {
+        // A pointer that has only just come back is not a flick across the page.
+        let fresh = was.x < 0.0
+        d.hand = fluid.Hand {
+            x, y
+            vx: if fresh { 0.0 } else { std.f32.clamp((x - was.x) / step, -2400.0, 2400.0) }
+            vy: if fresh { 0.0 } else { std.f32.clamp((y - was.y) / step, -2400.0, 2400.0) }
+            held: if down { was.held + step } else { 0.0 }
+        }
+        if down && was.held == 0.0 { d.pool.splash(x, y, d.now) }
+    }
+    d.pool.step(d.hand, d.now, step * 0.5)
+    d.pool.step(d.hand, d.now, step * 0.5)
+    let laid: f32 = 0.0
+    for drop in d.pool.drops {
+        if drop.at <= before || drop.at > d.now { continue }
+        if drop.pen { laid += 1.0 }
+        if drop.tip { d.pool.cues.drip = 1.0 }
+    }
+    d.pool.cues.pen = std.f32.min(laid / 5.0, 1.0)
+    d.pool.inflate(14)
+    d.page.paint(d.pool, d.now)
+}

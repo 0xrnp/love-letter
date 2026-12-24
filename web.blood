@@ -1,0 +1,98 @@
+/// The browser's side of the letter. Blood keeps the `Desk` and gives the page a ticket for it.
+namespace love_letter.web
+
+/// Lays out the letter to `name`, `now` seconds into the writing. A sealed one shows only its heart
+/// until it is unsealed. Returns its ticket, or 0 if the name cannot be written.
+@export("letter_open")
+pub fn open(name: [u8], w: u32, h: u32, now: f32, still: bool, sealed: bool) -> u64 {
+    let .Ok(who) = try std.text.from_utf8_slice(name) else { return 0 }
+    if who.is_empty() || who.len() > love_letter.NAME_MAX || !love_letter.hand.can_write(who) { return 0 }
+    if w < 64 || h < 64 || w > 8192 || h > 8192 || !(now >= 0.0) { return 0 }
+    let desk = love_letter.Desk.open(who, w.to_u64(), h.to_u64(), now)
+    desk.pool.still = still
+    desk.sealed = sealed
+    std.hot.box_new<love_letter.Desk>(move desk)
+}
+
+@export("letter_close")
+pub fn close(ticket: u64) -> bool { std.hot.try_box_drop<love_letter.Desk>(ticket) }
+
+@export("letter_unseal")
+pub fn unseal(ticket: u64) -> bool {
+    let .Some(desk) = std.hot.try_box_take<love_letter.Desk>(ticket) else { return false }
+    defer { std.hot.box_put<love_letter.Desk>(ticket, move desk) }
+    desk.sealed = false
+    true
+}
+
+/// Moves on by `dt` seconds. Returns whether there are new pixels to show.
+@export("letter_frame")
+pub fn frame(ticket: u64, x: f32, y: f32, down: bool, dt: f32) -> bool {
+    let .Some(desk) = std.hot.try_box_take<love_letter.Desk>(ticket) else { return false }
+    defer { std.hot.box_put<love_letter.Desk>(ticket, move desk) }
+    desk.frame(x, y, down, dt)
+}
+
+/// Seconds the writing has been going on.
+@export("letter_now")
+pub fn now(ticket: u64) -> f32 {
+    let .Some(desk) = std.hot.try_box_take<love_letter.Desk>(ticket) else { return 0.0 }
+    defer { std.hot.box_put<love_letter.Desk>(ticket, move desk) }
+    desk.now
+}
+
+/// What there is to hear after the last frame: lub, dub, splash, drip, pen, wet, and 1 once the
+/// whole letter is written.
+@export("letter_cues")
+pub fn cues(ticket: u64, mut out: [f32]) -> bool {
+    let .Some(desk) = std.hot.try_box_take<love_letter.Desk>(ticket) else { return false }
+    defer { std.hot.box_put<love_letter.Desk>(ticket, move desk) }
+    if out.len() != 7 { return false }
+    let c = desk.pool.cues
+    let all: [f32; 7] = [c.lub, c.dub, c.splash, c.drip, c.pen, c.wet, if desk.now >= desk.end { 1.0 } else { 0.0 }]
+    for i in 0..7u64 { out[i] = all[i] }
+    true
+}
+
+/// Samples in clip number `which` at `rate` a second, or 0 if there is no such clip.
+@export("letter_clip_length")
+pub fn clip_length(which: u32, rate: u32) -> u32 {
+    if which >= love_letter.sound.CLIPS || rate < 8000 || rate > 96_000 { return 0 }
+    (love_letter.sound.seconds(love_letter.sound.clip_at(which)) * rate.to_f32()).to_u32()
+}
+
+/// Renders clip number `which` into `out`, which is `letter_clip_length` samples long.
+@export("letter_clip")
+pub fn clip(which: u32, rate: u32, mut out: [f32]) -> bool {
+    if out.is_empty() || out.len() != clip_length(which, rate).to_u64() { return false }
+    let samples = love_letter.sound.render(love_letter.sound.clip_at(which), rate)
+    let _ = std.slice.copy_from(mut out, samples.view_of())
+    true
+}
+
+/// Copies the part of the sheet that changed into `out`, a whole sheet of red green blue alpha, and
+/// its box into `fresh`: left, top, right, bottom.
+@export("letter_pixels")
+pub fn pixels(ticket: u64, mut out: [u8], mut fresh: [u32]) -> bool {
+    let .Some(desk) = std.hot.try_box_take<love_letter.Desk>(ticket) else { return false }
+    defer { std.hot.box_put<love_letter.Desk>(ticket, move desk) }
+    let (w, box) = (desk.page.w, desk.page.fresh)
+    if out.len() != desk.page.rgba.len() || fresh.len() != 4 || box[2] <= box[0] { return false }
+    for i in 0..4u64 { fresh[i] = box[i].to_u32() }
+    for y in box[1]..box[3] {
+        let (from, to) = ((y * w + box[0]) * 4, (y * w + box[2]) * 4)
+        let _ = std.slice.copy_bytes(mut out[from..to], desk.page.rgba.view_of()[from..to])
+    }
+    true
+}
+
+/// Writes the letter to `name` as plain text into `out`, for people who cannot see it. Returns its
+/// length in bytes, or 0 if it does not fit.
+@export("letter_spoken")
+pub fn spoken(name: [u8], mut out: [u8]) -> u32 {
+    let .Ok(who) = try std.text.from_utf8_slice(name) else { return 0 }
+    let text = std.bytes.of_str(love_letter.spoken(who))
+    if text.len() > out.len() { return 0 }
+    let _ = std.slice.copy_bytes(mut out[0..text.len()], text.view_of())
+    text.len().to_u32()
+}

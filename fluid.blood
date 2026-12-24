@@ -1,0 +1,295 @@
+/// The blood itself: drops that belong to a letter, but can be stirred, splashed and pulled away
+/// from it, and always find their way back.
+namespace love_letter.fluid
+
+@derive(Copy)
+pub struct Drop {
+    pub x: f32, pub y: f32
+    pub vx: f32 = 0.0, pub vy: f32 = 0.0
+    pub home_x: f32, pub home_y: f32
+    pub r: f32
+    /// The second the pen lays this drop down.
+    pub at: f32
+    /// 1 while its letter holds on to it, 0 when it is loose.
+    pub calm: f32 = 1.0
+    pub beats: bool
+    pub pen: bool
+    pub tip: bool
+}
+
+/// What there is to hear, each from 0 for silence to 1. `lub`, `dub`, `splash` and `drip` start a
+/// sound; `pen` and `wet` say how loud a steady one is.
+@derive(Copy)
+pub struct Cues {
+    pub lub: f32 = 0.0, pub dub: f32 = 0.0
+    pub splash: f32 = 0.0, pub drip: f32 = 0.0
+    pub pen: f32 = 0.0, pub wet: f32 = 0.0
+}
+
+/// The pointer in page pixels: where it is, how fast it moves, and how long it has been pressed.
+@derive(Copy)
+pub struct Hand {
+    pub x: f32 = -10_000.0, pub y: f32 = -10_000.0
+    pub vx: f32 = 0.0, pub vy: f32 = 0.0
+    pub held: f32 = 0.0
+}
+
+pub struct Pool {
+    pub drops: Vec<Drop>
+    pub w: f32
+    pub h: f32
+    pub cols: u64
+    /// How full each cell is (1 is packed) and the speed of the blood in it.
+    pub full: Vec<f32>
+    priv flow_x: Vec<f32>
+    priv flow_y: Vec<f32>
+    /// How full each cell is of pooled blood: the heart, and whatever has come loose.
+    pub pooled: Vec<f32>
+    /// Height of each pool, squared, in cells. Settled a little more every step.
+    priv swell: Vec<f32>
+    priv height: Vec<f32>
+    /// How steeply the surface of a pool falls away to the right and downwards in each cell.
+    pub lean_x: Vec<f32>
+    pub lean_y: Vec<f32>
+    /// Size of the sheet compared with the one the distances below were chosen on.
+    priv zoom: f32
+    pub still: bool = false
+    priv heart_x: f32
+    priv heart_y: f32
+    priv pulse: f32 = 0.0
+    /// Gathered since the owner last cleared it.
+    pub cues: Cues = Cues {}
+}
+
+pub const CELL: f32 = 12.0
+/// How far a splash is felt, and the speed it gives to the drops it hits hardest.
+const SPLASH_REACH: f32 = 95.0
+const SPLASH_SPEED: f32 = 1500.0
+/// How wide the pointer drags the blood it moves through.
+const STIR_REACH: f32 = 44.0
+const TOP_SPEED: f32 = 2600.0
+
+pub fn Pool.new(s: love_letter.hand.Script, w: u64, h: u64) -> Pool {
+    let cols = (w.to_f32() / CELL).to_u64() + 4
+    let rows = (h.to_f32() / CELL).to_u64() + 4
+    let drops: Vec<Drop> = Vec.with_capacity(s.dabs.len())
+    let (sx, sy, n): (f32, f32, f32) = (0.0, 0.0, 0.0)
+    for d in s.dabs {
+        drops.push(Drop { x: d.x, y: d.y, home_x: d.x, home_y: d.y, r: d.r, at: d.at, beats: d.beats, pen: d.pen, tip: d.tip })
+        if d.beats {
+            sx += d.x
+            sy += d.y
+            n += 1.0
+        }
+    }
+    let many = std.f32.max(n, 1.0)
+    Pool {
+        drops, w: w.to_f32(), h: h.to_f32(), cols
+        full: Vec.filled(cols * rows, 0.0)
+        flow_x: Vec.filled(cols * rows, 0.0)
+        flow_y: Vec.filled(cols * rows, 0.0)
+        pooled: Vec.filled(cols * rows, 0.0)
+        swell: Vec.filled(cols * rows, 0.0)
+        height: Vec.filled(cols * rows, 0.0)
+        lean_x: Vec.filled(cols * rows, 0.0)
+        lean_y: Vec.filled(cols * rows, 0.0)
+        zoom: std.f32.clamp(std.f32.min(w.to_f32(), h.to_f32()) / 1100.0, 0.45, 1.6)
+        heart_x: sx / many, heart_y: sy / many
+    }
+}
+
+/// The cell above and left of a point, and how far the point lies towards the next one.
+pub fn Pool.spot(p: Pool, x: f32, y: f32) -> (u64, f32, f32) {
+    let u = std.f32.clamp(x, 0.0, p.w) / CELL + 1.0
+    let v = std.f32.clamp(y, 0.0, p.h) / CELL + 1.0
+    let (iu, iv) = (u.to_u64(), v.to_u64())
+    (iv * p.cols + iu, u - iu.to_f32(), v - iv.to_f32())
+}
+
+pub fn blend(cells: Vec<f32>, cols: u64, at: u64, fx: f32, fy: f32) -> f32 {
+    let top = cells[at] + (cells[at + 1] - cells[at]) * fx
+    let low = cells[at + cols] + (cells[at + cols + 1] - cells[at + cols]) * fx
+    top + (low - top) * fy
+}
+
+/// Throws the blood near `(x, y)` outwards. Drops leave at different speeds, so it breaks up.
+pub fn Pool.splash(mut p: Pool, x: f32, y: f32, now: f32) {
+    let hit: f32 = 0.0
+    for i in 0..p.drops.len() {
+        let d = p.drops[i]
+        if d.at > now { continue }
+        let (dx, dy) = (d.x - x, d.y - y)
+        let away = far(dx, dy)
+        let k = away / (SPLASH_REACH * p.zoom)
+        if k > 3.0 { continue }
+        let force = 2.33 * (k + 0.12) * std.f32.exp(-k * k)
+        hit += force
+        let luck = love_letter.hand.chance(i.to_u32(), (now * 60.0).to_u32(), 31)
+        let turn = (love_letter.hand.chance(i.to_u32(), (now * 60.0).to_u32(), 32) - 0.5) * 0.9
+        let (sin, cos) = std.f32.sin_cos(turn)
+        let speed = SPLASH_SPEED * p.zoom * force * (0.25 + 0.95 * luck * luck) / std.f32.max(away, 1.0)
+        d.vx += (dx * cos - dy * sin) * speed
+        d.vy += (dx * sin + dy * cos) * speed
+        d.calm = std.f32.min(d.calm, std.f32.clamp(1.0 - 1.6 * force, 0.0, 1.0))
+        p.drops[i] = d
+    }
+    p.cues.splash = 1.0 - std.f32.exp(-hit / 25.0)
+}
+
+priv fn far(dx: f32, dy: f32) -> f32 { std.f32.sqrt(dx * dx + dy * dy) }
+
+/// How much the heart is squeezed at `phase` of its beat: one strong push, then a softer one.
+priv fn squeeze(phase: f32) -> f32 {
+    let a = (phase - 0.12) / 0.07
+    let b = (phase - 0.38) / 0.08
+    std.f32.exp(-a * a) + 0.55 * std.f32.exp(-b * b)
+}
+
+/// Adds up how full every cell is and how its blood moves.
+priv fn Pool.gather(mut p: Pool, now: f32) {
+    for i in 0..p.full.len() {
+        p.full[i] = 0.0
+        p.flow_x[i] = 0.0
+        p.flow_y[i] = 0.0
+        p.pooled[i] = 0.0
+    }
+    for d in p.drops {
+        if d.at > now { continue }
+        let (at, fx, fy) = p.spot(d.x, d.y)
+        let part = 1.9 * d.r * d.r / (CELL * CELL)
+        let cols = p.cols
+        for k in 0..4u64 {
+            let c = at + k % 2 + (k / 2) * cols
+            let share = part * (if k % 2 == 0 { 1.0 - fx } else { fx }) * (if k < 2 { 1.0 - fy } else { fy })
+            p.full[c] += share
+            p.flow_x[c] += share * d.vx
+            p.flow_y[c] += share * d.vy
+            p.pooled[c] += share * (if d.beats { 1.0 } else { 1.0 - d.calm })
+        }
+    }
+    for i in 0..p.full.len() {
+        if p.full[i] > 0.0 {
+            p.flow_x[i] /= p.full[i]
+            p.flow_y[i] /= p.full[i]
+        }
+    }
+}
+
+/// Blows every pool up into a rounded surface, as if a skin were stretched over it. Each call
+/// starts from the last answer, so a few rounds a frame keep up with moving blood.
+pub fn Pool.inflate(mut p: Pool, rounds: u64) {
+    let cols = p.cols
+    let last = p.swell.len() - cols
+    for _ in 0..rounds {
+        for i in cols..last {
+            if p.pooled[i] < 0.3 {
+                p.swell[i] = 0.0
+            } else {
+                let around = (p.swell[i - 1] + p.swell[i + 1] + p.swell[i - cols] + p.swell[i + cols]) * 0.25
+                p.swell[i] += (around + std.f32.min(p.pooled[i], 1.0) - p.swell[i]) * 1.75
+                if p.swell[i] < 0.0 { p.swell[i] = 0.0 }
+            }
+        }
+    }
+    for i in 0..p.swell.len() { p.height[i] = std.f32.sqrt(p.swell[i]) }
+    for i in cols + 1..last - 1 {
+        // Sobel weights, so the light slides over the cells without showing them.
+        let (ul, u, ur) = (p.height[i - cols - 1], p.height[i - cols], p.height[i - cols + 1])
+        let (l, r) = (p.height[i - 1], p.height[i + 1])
+        let (dl, d, dr) = (p.height[i + cols - 1], p.height[i + cols], p.height[i + cols + 1])
+        p.lean_x[i] = (ul + 2.0 * l + dl - ur - 2.0 * r - dr) * 0.125
+        p.lean_y[i] = (ul + 2.0 * u + ur - dl - 2.0 * d - dr) * 0.125
+    }
+}
+
+/// Moves every drop `dt` seconds on, to second `now`.
+pub fn Pool.step(mut p: Pool, hand: Hand, now: f32, dt: f32) {
+    p.gather(now)
+    // The heart beats faster the closer you come.
+    let near = std.f32.exp(-far(hand.x - p.heart_x, hand.y - p.heart_y) / 260.0)
+    let before = p.pulse
+    p.pulse = std.f32.fract(p.pulse + dt * (0.75 + 1.5 * near))
+    if !p.still {
+        if before < 0.06 && p.pulse >= 0.06 { p.cues.lub = 0.4 + 0.6 * near }
+        if before < 0.31 && p.pulse >= 0.31 { p.cues.dub = 0.4 + 0.6 * near }
+    }
+    let churn: f32 = 0.0
+    let swell = if p.still { 0.0 } else { 0.055 * squeeze(p.pulse) }
+    let speed = far(hand.vx, hand.vy)
+    let pulling = hand.held > 0.16
+    let reach = std.f32.min(130.0 + 260.0 * hand.held, 430.0) * p.zoom
+    let stir = STIR_REACH * p.zoom
+    let slip = 1.0 - std.f32.exp(-9.0 * dt)
+    for i in 0..p.drops.len() {
+        let d = p.drops[i]
+        if d.at > now { continue }
+        let (hx, hy) = (d.home_x, d.home_y)
+        if d.beats {
+            hx += (d.home_x - p.heart_x) * swell
+            hy += (d.home_y - p.heart_y) * swell
+        }
+        let (tx, ty) = (hand.x - d.x, hand.y - d.y)
+        let away = far(tx, ty)
+        let pulled = pulling && away < reach
+        if d.calm == 1.0 && (!d.beats || p.still) && !pulled && (speed == 0.0 || away > stir * 3.0) && d.vx == 0.0 && d.vy == 0.0 { continue }
+        d.calm = if pulled { std.f32.max(d.calm - 7.0 * dt, 0.0) } else { std.f32.min(d.calm + dt / 1.7, 1.0) }
+        let grip = d.calm * d.calm
+        let loose = 1.0 - grip
+        let stiff = if d.beats { 420.0 } else { 75.0 }
+        let drag = 1.7 + (if d.beats { 26.0 } else { 11.5 }) * grip
+        let ax = (hx - d.x) * stiff * grip - d.vx * drag
+        let ay = (hy - d.y) * stiff * grip - d.vy * drag + 380.0 * loose
+        if pulled {
+            let pull = 5200.0 * p.zoom * (1.0 - 0.6 * away / reach) / std.f32.max(away, 30.0)
+            ax += tx * pull - d.vx * 5.0
+            ay += ty * pull - d.vy * 5.0 - 380.0 * loose
+        }
+        if loose > 0.0 {
+            // Packed blood pushes back, and loose blood drags its neighbours along.
+            let (at, fx, fy) = p.spot(d.x, d.y)
+            let full = blend(p.full, p.cols, at, fx, fy)
+            if full > 0.9 {
+                let (a, b) = (p.full[at], p.full[at + 1])
+                let (c, e) = (p.full[at + p.cols], p.full[at + p.cols + 1])
+                let push = 52_000.0 * std.f32.min(full - 0.9, 2.5) * loose / CELL
+                ax -= ((b - a) * (1.0 - fy) + (e - c) * fy) * push
+                ay -= ((c - a) * (1.0 - fx) + (e - b) * fx) * push
+            }
+            d.vx += (blend(p.flow_x, p.cols, at, fx, fy) - d.vx) * slip * loose
+            d.vy += (blend(p.flow_y, p.cols, at, fx, fy) - d.vy) * slip * loose
+        }
+        if speed > 0.0 {
+            let k = away / stir
+            let touch = std.f32.exp(-k * k) * std.f32.min(26.0 * dt, 1.0)
+            d.vx += (hand.vx * 0.6 - d.vx) * touch
+            d.vy += (hand.vy * 0.6 - d.vy) * touch
+            d.calm = std.f32.max(d.calm - touch * speed * 0.0011, 0.0)
+        }
+        d.vx += ax * dt
+        d.vy += ay * dt
+        let fast = far(d.vx, d.vy)
+        churn += fast * loose
+        if fast > TOP_SPEED {
+            d.vx *= TOP_SPEED / fast
+            d.vy *= TOP_SPEED / fast
+        }
+        d.x += d.vx * dt
+        d.y += d.vy * dt
+        if d.x < 4.0 || d.x > p.w - 4.0 {
+            d.x = std.f32.clamp(d.x, 4.0, p.w - 4.0)
+            d.vx *= -0.3
+        }
+        if d.y < 4.0 || d.y > p.h - 4.0 {
+            d.y = std.f32.clamp(d.y, 4.0, p.h - 4.0)
+            d.vy *= -0.3
+        }
+        if d.calm == 1.0 && (!d.beats || p.still) && fast < 2.0 && far(d.x - hx, d.y - hy) < 0.08 {
+            d.x = hx
+            d.y = hy
+            d.vx = 0.0
+            d.vy = 0.0
+        }
+        p.drops[i] = d
+    }
+    p.cues.wet = std.f32.max(p.cues.wet, 1.0 - std.f32.exp(-churn / (260_000.0 * p.zoom)))
+}

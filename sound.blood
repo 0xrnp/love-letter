@@ -1,0 +1,153 @@
+/// Every sound of the letter, worked out sample by sample. Liquid sounds are made of bubbles: a
+/// bubble rings like a small bell whose note climbs while it dies away.
+namespace love_letter.sound
+
+pub enum Clip { Lub, Dub, Splash(u32), Drip(u32), Pen, Wet }
+
+/// How many different clips `clip_at` knows.
+pub const CLIPS: u32 = 10
+
+/// The clips by number, for the page: two heart sounds, three splashes, three drips, and the pen
+/// and the wet churning, which are both loops.
+pub fn clip_at(i: u32) -> Clip {
+    match i {
+        0 => .Lub
+        1 => .Dub
+        2 | 3 | 4 => .Splash(i - 2)
+        5 | 6 | 7 => .Drip(i - 5)
+        8 => .Pen
+        _ => .Wet
+    }
+}
+
+pub fn seconds(c: Clip) -> f32 {
+    match c {
+        .Lub => 0.32
+        .Dub => 0.24
+        .Splash(_) => 1.1
+        .Drip(_) => 0.28
+        .Pen => 2.0
+        .Wet => 3.0
+    }
+}
+
+/// The loudest sample of a finished clip.
+priv fn loudness(c: Clip) -> f32 {
+    match c {
+        .Lub => 0.60
+        .Dub => 0.40
+        .Splash(_) => 0.80
+        .Drip(_) => 0.16
+        .Pen => 0.22
+        .Wet => 0.42
+    }
+}
+
+priv fn luck(i: u32, salt: u32) -> f32 { love_letter.hand.chance(i, 77, salt) }
+
+priv fn noise(i: u64, salt: u32) -> f32 { luck(i.to_u32(), salt) * 2.0 - 1.0 }
+
+/// How far a one-pole low-pass at `hz` moves towards its input each sample.
+priv fn follow(hz: f32, rate: f32) -> f32 { 1.0 - std.f32.exp(-std.f32.TAU * hz / rate) }
+
+/// Adds a bubble that starts at `at` seconds. What runs past the end comes back at the start, so
+/// loops have no seam.
+priv fn bubble(mut out: Vec<f32>, rate: f32, at: f32, hz: f32, decay: f32, climb: f32, loud: f32) {
+    let n = out.len()
+    let from = (at * rate).to_u64()
+    let turn: f32 = 0.0
+    for i in 0..std.num.min((6.0 / decay * rate).to_u64(), n) {
+        let t = i.to_f32() / rate
+        turn = std.f32.fract(turn + hz * (1.0 + climb * decay * t) / rate)
+        let shape = std.f32.min(t * 700.0, 1.0) * std.f32.exp(-decay * t)
+        out[(from + i) % n] += loud * shape * std.f32.sin(turn * std.f32.TAU)
+    }
+}
+
+/// One heart sound: a low push with enough overtones to be heard on a phone.
+priv fn thump(mut out: Vec<f32>, rate: f32, high: f32, low: f32, decay: f32, salt: u32) {
+    let turn: f32 = 0.0
+    let dull: f32 = 0.0
+    let slow = follow(170.0, rate)
+    for i in 0..out.len() {
+        let t = i.to_f32() / rate
+        turn = std.f32.fract(turn + (low + (high - low) * std.f32.exp(-t * 26.0)) / rate)
+        dull += (noise(i, salt) - dull) * slow
+        let shape = std.f32.min(t * 160.0, 1.0) * std.f32.exp(-decay * t)
+        out[i] += std.f32.tanh((std.f32.sin(turn * std.f32.TAU) * 2.4 + dull * 2.2) * shape)
+    }
+}
+
+priv fn splash(mut out: Vec<f32>, rate: f32, which: u32) {
+    let salt = 40 + which * 5
+    let dull: f32 = 0.0
+    for i in 0..out.len() {
+        let t = i.to_f32() / rate
+        // The slap of the hand, which gets duller as the blood closes over it.
+        dull += (noise(i, salt) - dull) * follow(260.0 + 2200.0 * std.f32.exp(-t * 38.0), rate)
+        out[i] += dull * 1.5 * std.f32.min(t * 500.0, 1.0) * (std.f32.exp(-t * 26.0) + 0.10 * std.f32.exp(-t * 6.0))
+    }
+    bubble(mut out, rate, 0.0, 105.0, 20.0, 0.05, 0.75)
+    for i in 0..54u32 {
+        let (a, b, c) = (luck(i, salt + 1), luck(i, salt + 2), luck(i, salt + 3))
+        let hz = 210.0 * std.f32.exp(b * 1.95)
+        bubble(mut out, rate, 0.012 + 0.62 * a * a, hz, 13.0 + hz * 0.035, 0.08 + 0.3 * c, 0.30 * (1.0 - 0.75 * a) * (1.0 - 0.45 * b))
+    }
+}
+
+priv fn pen(mut out: Vec<f32>, rate: f32) {
+    let n = out.len()
+    let (soft, softer, rough): (f32, f32, f32) = (0.0, 0.0, 0.0)
+    let lead = (0.25 * rate).to_u64()
+    // The first quarter of a second is played over the last, so the loop has no seam.
+    for i in 0..n + lead {
+        let raw = noise(i, 61)
+        soft += (raw - soft) * follow(4200.0, rate)
+        softer += (soft - softer) * follow(1300.0, rate)
+        rough += (luck((i.to_f32() / rate * 90.0).to_u32(), 62) - rough) * follow(60.0, rate)
+        let v = (soft - softer) * (0.25 + rough * rough * 1.6)
+        if i < lead {
+            out[i] = v * i.to_f32() / lead.to_f32()
+        } else if i < n {
+            out[i] = v
+        } else {
+            out[i - n] += v * (n + lead - i).to_f32() / lead.to_f32()
+        }
+    }
+    for i in 0..26u32 { bubble(mut out, rate, 2.0 * luck(i, 63), 700.0 + 900.0 * luck(i, 64), 90.0, 0.2, 0.12) }
+}
+
+priv fn wet(mut out: Vec<f32>, rate: f32) {
+    for i in 0..170u32 {
+        let (a, b, c) = (luck(i, 71), luck(i, 72), luck(i, 73))
+        let hz = 120.0 * std.f32.exp(b * 1.9)
+        bubble(mut out, rate, 3.0 * a, hz, 11.0 + hz * 0.03, 0.05 + 0.35 * c, 0.3 * (1.0 - 0.5 * b))
+    }
+}
+
+/// Renders `c` at `rate` samples a second, between -1 and 1.
+pub fn render(c: Clip, rate: u32) -> Vec<f32> {
+    let r = rate.to_f32()
+    let n = (seconds(c) * r).to_u64()
+    let out: Vec<f32> = Vec.filled(n, 0.0)
+    let loops = c is .Pen | .Wet
+    match c {
+        .Lub => thump(mut out, r, 118.0, 46.0, 15.0, 31)
+        .Dub => thump(mut out, r, 150.0, 62.0, 23.0, 32)
+        .Splash(which) => splash(mut out, r, which)
+        .Drip(which) => {
+            bubble(mut out, r, 0.0, 620.0 + 190.0 * which.to_f32(), 30.0, 0.42, 1.0)
+            bubble(mut out, r, 0.035, 1250.0 + 160.0 * which.to_f32(), 55.0, 0.3, 0.3)
+        }
+        .Pen => pen(mut out, r)
+        .Wet => wet(mut out, r)
+    }
+    let peak: f32 = 0.0001
+    for v in out { peak = std.f32.max(peak, std.f32.abs(v)) }
+    let gain = loudness(c) / peak
+    for i in 0..n {
+        let left = (n - 1 - i).to_f32() / r
+        out[i] *= gain * (if loops { 1.0 } else { std.f32.min(left * 50.0, 1.0) })
+    }
+    out
+}

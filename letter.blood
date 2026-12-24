@@ -1,0 +1,68 @@
+/// The words, and where they go on a sheet of any shape.
+namespace love_letter
+
+/// The letter below its greeting. An empty line is a pause.
+pub fn body() -> Vec<str> {
+    [
+        "I borrowed your heart.",
+        "The compiler wants it back.",
+        "I'd rather not compile.",
+        "",
+        "No garbage collector here.",
+        "I keep every memory of you.",
+    ]
+}
+
+pub const SIGNED: str = "Yours, in Blood"
+/// The second the heart is whole. A sealed letter waits here, and the pen starts just after.
+pub const SEALED_AT: f32 = 3.0
+/// The longest name there is room for.
+pub const NAME_MAX: u64 = 24
+
+/// Distances between lines, in font units.
+const LINE: f32 = 47.0
+const PAUSE: f32 = 17.0
+/// From the top of the greeting to the bottom of the signature.
+const TALL: f32 = 392.0
+
+/// The whole letter to `name` as one line of plain text.
+pub fn spoken(name: str) -> str {
+    let words = std.text.join([line.clone() for line in body() if !line.is_empty()], " ")
+    "Dear $name, $words $SIGNED."
+}
+
+/// Plans every drop of the letter to `name` on a sheet `w` by `h` pixels: beside a heart when the
+/// sheet is wide, above it when it is tall.
+pub fn compose(name: str, w: f32, h: f32) -> hand.Script {
+    let s = hand.Script.new()
+    let wide = w > h * 1.05
+    let room_w = if wide { w * 0.52 } else { w * 0.84 }
+    let room_h = if wide { h * 0.80 } else { h * 0.56 }
+    let longest: f32 = 1.0
+    for text in body() { longest = std.f32.max(longest, hand.width(text, 1.0)) }
+    let scale = std.f32.min(room_w / longest, room_h / TALL)
+    let greeting = "Dear $name,"
+    let big = std.f32.min(scale * 1.5, room_w / hand.width(greeting, 1.0))
+    let x = if wide { w * 0.075 } else { (w - longest * scale) * 0.5 }
+    let y = (if wide { (h * 0.93 - TALL * scale) * 0.5 } else { h * 0.055 }) + 34.0 * scale
+    s.clock = SEALED_AT + 0.25
+    // A long name starts further left, so that it still ends on the sheet.
+    let left = std.f32.min(x - 6.0 * scale, x + room_w - hand.width(greeting, big) - (x - w * 0.075))
+    s.line(greeting, left, y, big, 1)
+    y += 64.0 * scale
+    let row: u32 = 2
+    for text in body() {
+        if text.is_empty() {
+            y += PAUSE * scale
+            s.clock += 0.3
+        } else {
+            s.line(text, x, y, scale, row)
+            y += LINE * scale
+        }
+        row += 1
+    }
+    s.line(SIGNED, x + 26.0 * scale, y + 17.0 * scale, scale * 1.15, row)
+    let size = if wide { std.f32.min(w * 0.135, h * 0.25) } else { std.f32.min(w * 0.25, h * 0.125) }
+    if wide { s.heart(w * 0.79, h * 0.44, size) } else { s.heart(w * 0.5, h * 0.755, size) }
+    s
+}

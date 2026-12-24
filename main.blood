@@ -1,0 +1,123 @@
+/// A love letter, written in Blood. This is the desktop window; `web.blood` is the browser.
+///
+/// `love-letter "their name"` writes it. Move through the blood to stir it, click to splash it,
+/// hold to pull it, press space to write it again. `--png letter.png` saves the finished page.
+/// Build it with `blood build love_letter.main -o love-letter`.
+namespace love_letter
+
+@derive(cli.Command)
+struct Args {
+    @cli.Command(positional: true, help: "Who the letter is for")
+    name: str = "you",
+    @cli.Command(help: "Save the finished letter to this file instead of opening a window")
+    png: str = "",
+    @cli.Command(help: "Width of that picture in pixels")
+    width: u64 = 1920,
+    @cli.Command(help: "Height of that picture in pixels")
+    height: u64 = 1200,
+}
+
+@derive(Copy, Eq) enum Msg { Again, Quit }
+@derive(Copy) struct Sheet { image: ui.ImageId, again: bool = false }
+
+fn draw(s: Sheet, mut v: ui.View<Msg>) {
+    v.key(ui.KeyIn.Char { ch: ' ' }, ui.Mods {}, .Again)
+    v.key(ui.KeyIn.Escape, ui.Mods {}, .Quit)
+    v.image("letter", ui.Size { w: v.width(), h: v.height() }, s.image)
+    v.describe(0, spoken("you"))
+}
+
+fn on(mut s: Sheet, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match msg {
+        .Again => s.again = true
+        .Quit => cmds.quit()
+    }
+    move cmds
+}
+
+/// Pixels per point: sharp, but never more pixels than the blood can be repainted at.
+fn sharpness(size: ui.Size) -> f32 {
+    std.f32.min(2.0, std.f32.sqrt(2_300_000.0 / std.f32.max(size.w * size.h, 1.0)))
+}
+
+/// Writes the letter live in a window until it is closed.
+fn show(name: str) -> u8 needs { ui.WindowHost, std.sys.Clock } {
+    let size = ui.Size { w: 1120.0, h: 700.0 }
+    let title = "Written in Blood: click to splash, hold to pull, space to rewrite"
+    let sh = ui.Window.open(size.w, size.h, title, .Dark, ui.SurfaceMode.Standard { min_w_pt: 320.0, min_h_pt: 360.0 })
+    if !sh.is_open() { return 2 }
+    let slot = ui.ExternalSlot { raw: 1 }
+    let sheet = Sheet { image: ui.ImageId.external(slot) }
+    let w = ui.Scene.open<Msg>(64, size.w, size.h)
+    let none = ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 }
+    let ev: Vec<ui.engine.HostEvent> = Vec.filled(32, none)
+    let text = ui.OutlineText {}
+    let zoom = sharpness(size)
+    let desk = Desk.open(name, (size.w * zoom).to_u64(), (size.h * zoom).to_u64(), 0.0)
+    let (x, y, down) = (-1.0f32, -1.0f32, false)
+    let last = std.sys.Clock.now()
+    let open = true
+    while open {
+        for e in ev {
+            if e.kind == ui.engine.EV_RESIZE { size = ui.Size { w: e.a.to_f32() / 16.0, h: e.b.to_f32() / 16.0 } }
+            if e.kind == ui.engine.EV_BLUR { down = false }
+            if e.kind != ui.engine.EV_MOVE && e.kind != ui.engine.EV_DOWN && e.kind != ui.engine.EV_UP { continue }
+            x = e.a.to_f32() / 16.0 * zoom
+            y = e.b.to_f32() / 16.0 * zoom
+            if e.kind != ui.engine.EV_MOVE { down = e.kind == ui.engine.EV_DOWN }
+        }
+        let fit = sharpness(size)
+        let (pw, ph) = ((size.w * fit).to_u64(), (size.h * fit).to_u64())
+        if pw != desk.page.w || ph != desk.page.h {
+            zoom = fit
+            desk = Desk.open(name, pw, ph, desk.now)
+        }
+        if sheet.again {
+            sheet.again = false
+            desk = Desk.open(name, pw, ph, 0.0)
+        }
+        let now = std.sys.Clock.now()
+        let dt = ((now - last) / 1000).to_f32() / 1_000_000.0
+        last = now
+        if desk.frame(x, y, down, dt) {
+            if !sh.upload_external(slot, desk.page.rgba.view_of(), desk.page.w, desk.page.h, .Rgba8) {
+                sh.close()
+                return 3
+            }
+            w.invalidate()
+        }
+        let kind = w.step_with(sheet, mut sh, text, draw)
+        if !(kind is .Idle) { let _ = sh.present(mut w, kind, w.wants_frame()) }
+        for i in 0..ev.len() { ev[i] = none }
+        open = sh.poll_inputs_with(8, mut ev.items.slice_mut(0, 32), mut w, mut sheet, text, draw, on)
+    }
+    sh.close()
+    0
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, ui.WindowHost } {
+        try {
+            let args = cli.parse<Args>(std.os.args())?
+            if !hand.can_write(args.name) || args.name.is_empty() || args.name.len() > NAME_MAX {
+                std.sys.Stdio.eprintln("I can only write names in plain English letters, up to $NAME_MAX of them.")
+                return 2
+            }
+            if args.png.is_empty() { return show(args.name) }
+            if args.width < 200 || args.height < 200 || args.width > 8000 || args.height > 8000 {
+                std.sys.Stdio.eprintln("The picture has to be between 200 and 8000 pixels each way.")
+                return 2
+            }
+            let desk = Desk.open(args.name, args.width, args.height, 1000.0)
+            let .Ok(png) = try desk.page.png() else { return 1 }
+            std.sys.Fs.write(args.png, png)?
+            0
+        } catch {
+            std.sys.IoError { .. } => {
+                std.sys.Stdio.eprintln("I could not save the letter there.")
+                1
+            },
+            usage => cli.report(usage),
+        }
+    }
+}

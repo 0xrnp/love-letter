@@ -1,0 +1,122 @@
+namespace love_letter
+
+@derive(Copy, std.Draw)
+enum Day { Ordinary, Rainy, Argument, Apart(u8) }
+
+/// What one day together does to love.
+fn after(love: u64, day: Day) -> u64 {
+    match day {
+        .Ordinary => love + 1
+        .Rainy => love + 2
+        .Argument => love
+        .Apart(days) => love + days.to_u64()
+    }
+}
+
+test "my love for you never decreases" (seed: u64, mut random: std.Tape) {
+    let love: u64 = 1
+    for _ in 0..random.pick(100) {
+        let before = love
+        love = after(love, random.draw<Day>())
+        assert love >= before
+    }
+}
+
+test "every drop lands on the sheet, for any name and shape of window" {
+    for name in ["you", "I", "Wolfeschlegelsteinhausen", "WWWWWWWWWWWWWWWWWWWWWWWW"] {
+        for shape in [(1500.0f32, 900.0f32), (780.0f32, 1600.0f32), (900.0f32, 900.0f32), (320.0f32, 400.0f32)] {
+            for d in compose(name, shape.0, shape.1).dabs {
+                assert d.x > 0.0 && d.x < shape.0
+                assert d.y > 0.0 && d.y < shape.1
+            }
+        }
+    }
+}
+
+test "names it has no letters for are refused" {
+    assert hand.can_write("O'Brien")
+    assert !hand.can_write("Zoë")
+}
+
+test "a heart has two lobes, a notch and a point" {
+    assert hand.in_heart(0.5, 0.8) && hand.in_heart(-0.5, 0.8)
+    assert !hand.in_heart(0.0, 0.8)
+    assert hand.in_heart(0.0, -1.0)
+    assert !hand.in_heart(0.4, -0.9)
+}
+
+/// Runs the blood on without drawing it.
+fn wait(mut pool: fluid.Pool, now: f32, frames: u64) {
+    for _ in 0..frames { pool.step(fluid.Hand {}, now, 0.016) }
+}
+
+test "a splash throws blood away, and it finds its way back" {
+    let pool = fluid.Pool.new(compose("you", 700.0, 440.0), 700, 440)
+    pool.still = true
+    let hit = pool.drops[0]
+    pool.splash(hit.x + 6.0, hit.y, 100.0)
+    wait(mut pool, 100.0, 6)
+    assert std.f32.abs(pool.drops[0].x - hit.x) > 3.0
+    wait(mut pool, 100.0, 500)
+    for d in pool.drops {
+        assert std.f32.abs(d.x - d.home_x) < 1.0
+        assert std.f32.abs(d.y - d.home_y) < 1.0
+    }
+}
+
+test "holding pulls blood towards the hand" {
+    let pool = fluid.Pool.new(compose("you", 700.0, 440.0), 700, 440)
+    let d = pool.drops[0]
+    let (x, y) = (d.x + 60.0, d.y + 10.0)
+    for _ in 0..12 { pool.step(fluid.Hand { x, y, held: 1.0 }, 100.0, 0.016) }
+    assert pool.drops[0].x > d.x + 5.0
+}
+
+test "a letter at rest with a still heart is not repainted" {
+    let desk = Desk.open("you", 420, 300, 1000.0)
+    desk.pool.still = true
+    let moved = false
+    for _ in 0..400 { moved = desk.frame(-1.0, -1.0, false, 0.016) }
+    assert !moved
+}
+
+test "a sealed letter shows its heart and waits" {
+    let desk = Desk.open("you", 420, 300, 0.0)
+    desk.sealed = true
+    let (beats, penned): (f32, f32) = (0.0, 0.0)
+    for _ in 0..260 {
+        let _ = desk.frame(-1.0, -1.0, false, 0.034)
+        beats += desk.pool.cues.lub
+        penned += desk.pool.cues.pen
+    }
+    assert desk.now == SEALED_AT
+    assert beats > 0.0 && penned == 0.0
+    desk.sealed = false
+    for _ in 0..30 {
+        let _ = desk.frame(-1.0, -1.0, false, 0.034)
+        penned += desk.pool.cues.pen
+    }
+    assert penned > 0.0
+}
+
+test "a click is heard only where there is blood" {
+    let pool = fluid.Pool.new(compose("you", 700.0, 440.0), 700, 440)
+    pool.splash(690.0, 5.0, 100.0)
+    assert pool.cues.splash < 0.01
+    pool.splash(700.0 * 0.79, 440.0 * 0.44, 100.0)
+    assert pool.cues.splash > 0.5
+}
+
+test "every clip can be played, and one-shots end in silence" {
+    for i in 0..sound.CLIPS {
+        let clip = sound.clip_at(i)
+        let samples = sound.render(clip, 8000)
+        let loud: f32 = 0.0
+        for v in samples {
+            assert std.f32.is_finite(v)
+            loud = std.f32.max(loud, std.f32.abs(v))
+        }
+        assert loud > 0.05 && loud <= 1.0
+        if !(clip is .Pen | .Wet) { assert std.f32.abs(samples[samples.len() - 1]) < 0.001 }
+    }
+}
