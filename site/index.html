@@ -64,15 +64,17 @@ const $ = id => document.getElementById(id)
 const canvas = $("sheet"), field = $("name"), hint = $("hint")
 const paper = canvas.getContext("2d", { alpha: false })
 const HINT = hint.textContent, YOURS = "your turn. type a name and send it."
+// With less motion the heart does not swell. The letter is still written: a tap asks for that.
 const still = matchMedia("(prefers-reduced-motion: reduce)").matches
-// Seconds into the writing: when the heart is whole, and long after the end.
-const WHOLE = 2.9, DONE = 1000
+const touch = matchMedia("(pointer: coarse)").matches
+// Seconds into the writing when the heart is whole.
+const WHOLE = 2.9
 
 let blood, desk = 0n, text, box, cues, pixels = 0, room = 0
 let budget = 1_500_000
 let hand = { x: -1, y: -1, down: false }
 let last = 0, slow = 0, told = 0
-let sealed = !still, usual = HINT
+let sealed = true, usual = HINT
 
 function say(message) {
   hint.textContent = message
@@ -141,7 +143,7 @@ function play(i, loud, loop = false) {
 function hear() {
   blood.letter_cues(desk, cues, 7)
   const [lub, dub, splash, drip, pen, wet, written] = new Float32Array(blood.memory.buffer, cues, 7)
-  if (written && usual !== YOURS && !still) {
+  if (written && usual !== YOURS) {
     usual = YOURS
     if (document.activeElement !== field) hint.textContent = usual
   }
@@ -260,7 +262,7 @@ const link = () => {
 }
 const again = () => {
   seal(false)
-  open(still ? DONE : WHOLE)
+  open(WHOLE)
 }
 $("seal").addEventListener("click", unseal)
 let typing = 0
@@ -268,9 +270,11 @@ field.addEventListener("input", () => {
   clearTimeout(typing)
   typing = setTimeout(() => {
     history.replaceState(null, "", link())
-    again()
+    if (!touch) again()
   }, 450)
 })
+// On a phone the keyboard covers the sheet, so the writing waits until it is gone.
+field.addEventListener("change", () => { if (touch) again() })
 $("desk").addEventListener("submit", event => { event.preventDefault(); field.blur() })
 $("again").addEventListener("click", again)
 addEventListener("keydown", event => {
@@ -315,8 +319,8 @@ try {
   box = blood.blood_alloc(16, 16) >>> 0
   cues = blood.blood_alloc(32, 16) >>> 0
   named()
-  seal(!still)
-  open(still ? DONE : 0)
+  seal(true)
+  open(still ? WHOLE : 0)
   requestAnimationFrame(tick)
   setTimeout(render, 60)
 } catch (error) {

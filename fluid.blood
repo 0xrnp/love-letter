@@ -209,10 +209,8 @@ pub fn Pool.step(mut p: Pool, hand: Hand, now: f32, dt: f32) {
     let near = std.f32.exp(-far(hand.x - p.heart_x, hand.y - p.heart_y) / 260.0)
     let before = p.pulse
     p.pulse = std.f32.fract(p.pulse + dt * (0.75 + 1.5 * near))
-    if !p.still {
-        if before < 0.06 && p.pulse >= 0.06 { p.cues.lub = 0.4 + 0.6 * near }
-        if before < 0.31 && p.pulse >= 0.31 { p.cues.dub = 0.4 + 0.6 * near }
-    }
+    if before < 0.06 && p.pulse >= 0.06 { p.cues.lub = 0.4 + 0.6 * near }
+    if before < 0.31 && p.pulse >= 0.31 { p.cues.dub = 0.4 + 0.6 * near }
     let churn: f32 = 0.0
     let swell = if p.still { 0.0 } else { 0.055 * squeeze(p.pulse) }
     let speed = far(hand.vx, hand.vy)
